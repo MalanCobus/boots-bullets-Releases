@@ -1,0 +1,32 @@
+name: Keep the latest Windows playtest
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+concurrency: windows-playtest
+jobs:
+  retain-latest:
+    runs-on: ubuntu-latest
+    if: ${{ !github.event.release.prerelease }}
+    steps:
+      - name: Retire earlier builds after verifying the new download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ github.event.release.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/releases"
+          latest=$(gh api "$api/latest")
+          [[ "$(jq -r .id <<< "$latest")" == "$CURRENT" ]] || exit 0
+          asset='Boots-Bullets-Windows.zip'
+          jq -e --arg asset "$asset" 'any(.assets[]; .name == $asset and .state == "uploaded" and .size > 0)' <<< "$latest" >/dev/null
+          published=$(jq -r .published_at <<< "$latest")
+          gh api --paginate "$api?per_page=100" | jq -r --arg asset "$asset" --arg date "$published" '
+            .[] | select(.draft == false and .published_at < $date and any(.assets[]; .name == $asset)) | .id
+          ' > old-builds.txt
+          while read -r old; do
+            [[ "$(gh api "$api/latest" --jq .id)" == "$CURRENT" ]] || exit 0
+            gh api --method DELETE "$api/$old"
+          done < old-builds.txt
